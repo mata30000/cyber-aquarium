@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>赛博鱼缸</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1216;color:#ecf6f1;--muted:#a3b6b5;--mint:#a8efd0;--border:#30434b}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 46% 0%,#183036,transparent 65%)}
+main{max-width:1160px;padding:38px clamp(16px,4vw,56px);margin:auto;min-height:100svh}
+header,.bar,.actions,.light,.status{display:flex;align-items:center;gap:12px}header{justify-content:space-between;margin-bottom:24px}
+h1{font-size:clamp(26px,4vw,43px);letter-spacing:.06em;margin:0}button{cursor:pointer;color:inherit;font:inherit;font-size:14px;background:#1b2a30;border:1px solid var(--border);border-radius:8px;padding:10px 14px}button:hover{background:#283d43}button:focus-visible,canvas:focus-visible{outline:2px solid var(--mint);outline-offset:3px}button:disabled{opacity:.5;cursor:default}
+.light{gap:4px;border:1px solid var(--border);padding:4px;border-radius:10px}.light button{padding:6px 11px;border:0;background:transparent}.light button[aria-pressed=true]{background:#2b4548;color:#c7ffec}
+.frame{position:relative;border:1px solid #47676d;border-radius:15px;overflow:hidden;background:#12333e;box-shadow:0 20px 70px #0005}
+canvas{display:block;width:100%;aspect-ratio:16/9;image-rendering:pixelated;cursor:crosshair}
+.badge{position:absolute;pointer-events:none;top:16px;left:16px;padding:7px 11px;border:1px solid #b8fcec35;border-radius:6px;background:#0c2636c9;color:#c3f9e7;font-size:13px;letter-spacing:.04em}
+.badge::before{content:'';display:inline-block;width:6px;height:6px;background:#a1f9d2;border-radius:50%;margin:0 8px 2px 0}
+.bar{flex-wrap:wrap;justify-content:space-between;padding:16px 0}.actions{gap:8px;flex-wrap:wrap}.primary{background:var(--mint);color:#103629;border-color:transparent;font-weight:700}.primary:hover{background:#cbffe8}.status{font-size:13px;color:var(--muted);justify-content:space-between;border-top:1px solid var(--border);padding-top:14px;min-height:38px}
+#tank:fullscreen{display:grid;place-items:center;border:0;border-radius:0;background:#071016}#tank:fullscreen canvas{width:min(100vw,177.77vh)}.fullscreen-exit{display:none;position:absolute;right:12px;top:12px}#tank:fullscreen .fullscreen-exit{display:block}
+@media(max-width:580px){main{padding-top:22px}header{margin-bottom:14px}canvas{aspect-ratio:4/3}.badge{top:8px;left:8px;font-size:11px}.bar{gap:10px}button{padding:9px 11px}#tank:fullscreen canvas{width:min(100vw,133.33vh)}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>赛博鱼缸</h1>
+<div class="light" role="group" aria-label="鱼缸灯光">
+<button id="day" aria-pressed="true">日间</button><button id="night" aria-pressed="false">夜间</button>
+</div>
+</header>
+<section class="frame" id="tank" aria-label="像素鱼缸">
+<canvas width="320" height="180" id="water" aria-label="鱼群与水草。点击水面可投喂"></canvas>
+<span class="badge" id="fish-count"></span>
+<button class="fullscreen-exit" id="exit">退出全屏</button>
+</section>
+<div class="bar">
+<div class="actions">
+<button class="primary" id="feed">投喂</button>
+<button id="rod">抛竿</button>
+<button id="release" hidden>放回鱼缸</button>
+</div>
+<button id="full">全屏观赏</button>
+</div>
+<div class="status"><span id="message" role="status">点击水中任意位置投喂。</span><span id="catch-count">累计钓获 0 条</span></div>
+</main>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const canvas = get('water');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const random = (min, max) => min + Math.random() * (max - min);
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+let night = false, time = 0, lastFrame, totalCaught = 0, held = [];
+let fishing = null;
+const food = [], ripples = [];
+const species = [
+  {name:'锦鲤', colors:['#ffe6a9','#ff965e','#d05152','#643753'], size:1.32},
+  {name:'霓虹灯鱼', colors:['#a5ffff','#38d2de','#517fd0','#283c89'], size:.83},
+  {name:'琥珀鲫', colors:['#fff0a0','#f5c558','#c97c4f','#704052'], size:1},
+  {name:'月光鱼', colors:['#ffe1ff','#e09ee6','#9f6dc7','#5f507e'], size:1.13}
+];
+const fish = Array.from({length:12}, (_, i) => ({
+  species:species[i % species.length], x:random(23, W-23), y:random(37, 139),
+  direction:i % 2 ? 1 : -1, speed:random(11, 24), phase:random(0, 6.28), hunger:0
+}));
+const motes = Array.from({length:52}, () => ({x:random(0,W),y:random(0,H),phase:random(0,6.28)}));
+const gravel = Array.from({length:140}, () => ({x:random(0,W),y:random(154,H),size:random(1,4),shade:Math.floor(random(0,4))}));
+const plants = Array.from({length:24}, (_, i) => ({
+  x: [16,43,90,208,268,301][Math.floor(i/4)] + random(-13,13),
+  y:random(153,171), height:random(15,69), phase:random(0,6.28), shade:i%3
+}));
+function rect(x,y,w,h,color) {
+  ctx.fillStyle=color;
+  ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h));
+}
+function shape(points,color) {
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  points.forEach(([x,y],i)=> i ? ctx.lineTo(Math.round(x),Math.round(y)) : ctx.moveTo(Math.round(x),Math.round(y)));
+  ctx.closePath();
+  ctx.fill();
+}
+function drawScene() {
+  const water = ctx.createLinearGradient(0,0,0,H);
+  water.addColorStop(0,night?'#22576c':'#499e9e');
+  water.addColorStop(.25,night?'#163d58':'#286878');
+  water.addColorStop(1,night?'#0b172e':'#112e42');
+  rect(0,0,W,H,water);
+  for(let i=0;i<8;i++){
+    const x=i*46+Math.sin(time*.55+i)*10;
+    shape([[x,0],[x+7+i%3*4,0],[x-33,153],[x-55,153]],night?'#98d8ff08':'#b6fff212');
+  }
+  for(let y=3;y<26;y+=5){
+    for(let x=0;x<W;x+=20){
+      const wave=Math.sin(x*.046+time*1.7+y)*4;
+      rect(x+wave,y+Math.sin(x*.11+time)*2,9+y%4,1,night?'#9be9ff33':'#d4ffdf64');
+    }
+  }
+  for(const mote of motes){
+    const y=(mote.y-time*(2+mote.phase*.52)%H+H)%H;
+    const x=mote.x+Math.sin(time*.6+mote.phase)*4;
+    if(mote.phase>5){
+      rect(x,y,2,1,'#b6fff075');rect(x-1,y+1,1,2,'#9ddcdd50');rect(x+2,y+1,1,2,'#9ddcdd50');rect(x,y+3,2,1,'#76b4c46b');
+    } else rect(x,y,1,1,'#ade6e44c');
+  }
+  shape([[0,153],[29,156],[58,149],[88,155],[114,151],[179,157],[215,147],[251,152],[277,145],[320,150],[320,180],[0,180]],night?'#233348':'#3a5357');
+  shape([[0,167],[35,161],[87,170],[129,162],[177,169],[217,158],[259,166],[291,159],[320,164],[320,180],[0,180]],night?'#2f3c4f':'#536866');
+  for(const stone of gravel) {
+    rect(stone.x,stone.y,stone.size,1,(night?['#4b5672','#293143','#5e697a','#384659']:['#768575','#354b50','#948970','#637569'])[stone.shade]);
+  }
+  for(const [x,y,s] of [[23,136,1.1],[68,145,.54],[231,143,.8],[291,133,1.15]]){
+    ctx.save();ctx.translate(x,y);ctx.scale(s,s);
+    shape([[-25,21],[-20,10],[-8,3],[6,0],[20,6],[28,22]],night?'#263954':'#3c5960');
+    shape([[-20,10],[-8,3],[6,0],[20,6],[4,7],[-10,14]],night?'#435979':'#718782');
+    shape([[-10,14],[4,7],[20,6],[28,22],[4,20]],night?'#1c2d47':'#2a424e');
+    ctx.restore();
+  }
+  for(const plant of plants){
+    const palette=night?['#2b6671','#3c7880','#549092']:['#326e69','#4e9a7b','#77ad85'];
+    for(let y=0;y<plant.height;y+=3){
+      const bend=Math.sin(time*1.22+plant.phase+y*.08)*y*.11;
+      rect(plant.x+bend,plant.y-y,2,3,palette[plant.shade]);
+      if(y%9===3){
+        const side=(y%18===3?1:-1), leaf=3+(1-y/plant.height)*6;
+        shape([[plant.x+bend,plant.y-y],[plant.x+bend+leaf*side,plant.y-y-7],[plant.x+bend+leaf*side,plant.y-y-4]],palette[plant.shade]);
+      }
+    }
+  }
+}
+function drawFish(f) {
+  const [light,base,shade,dark]=f.species.colors;
+  const tail=Math.sin(time*10+f.phase)*2;
+  ctx.save();
+  ctx.translate(Math.round(f.x),Math.round(f.y));
+  ctx.scale(f.direction*f.species.size,f.species.size);
+  ctx.globalAlpha=night?.8:1;
+  shape([[-7,0],[-15,-6+tail],[-17,-5+tail],[-16,5-tail],[-13,5-tail]],shade);
+  shape([[-7,0],[-15,-4+tail],[-16,0],[-10,2]],base);
+  shape([[-7,-3],[-3,-8],[5,-8],[8,-4]],shade);
+  shape([[-6,4],[-8,7],[-3,8],[2,4]],shade);
+  shape([[-11,-1],[-6,-4],[-2,-6],[7,-6],[12,-3],[14,0],[12,3],[8,5],[-2,5],[-8,3]],dark);
+  shape([[-10,-1],[-4,-4],[7,-5],[12,-2],[12,2],[7,4],[-3,4],[-8,2]],base);
+  shape([[-5,-3],[7,-5],[9,-3],[3,-1],[-8,0]],light);
+  if(f.species===species[0]){
+    shape([[-4,-4],[0,-5],[2,-2],[0,2],[-3,1]],shade);
+    shape([[4,1],[7,0],[8,3],[6,4],[3,3]],shade);
+  }
+  if(f.species===species[1]) rect(-7,1,10,2,'#e67987');
+  rect(8,-2,2,2,'#152336');
+  rect(8,-2,1,1,'#fff4e2');
+  ctx.restore();
+}
+function update(dt) {
+  for(const crumb of food){crumb.y=Math.min(155,crumb.y+dt*8);crumb.life-=dt;}
+  for(let i=food.length-1;i>=0;i--) if(food[i].life<=0) food.splice(i,1);
+  for(const f of fish){
+    f.hunger=Math.max(0,f.hunger-dt);
+    const target = fishing?.kind==='bite' && fishing.fish===f ? {x:fishing.x,y:31} :
+      (!f.hunger && food.find(c=>c.life>0 && Math.hypot(c.x-f.x,c.y-f.y)<90)) || (fishing?.kind==='waiting' && fishing.fish===f ? {x:fishing.x,y:34} : null);
+    if(target){
+      const dx=target.x-f.x,dy=target.y-f.y;
+      if(Math.abs(dx)>3) f.direction=Math.sign(dx);
+      f.x+=clamp(dx,-52*dt,52*dt); f.y+=clamp(dy,-32*dt,32*dt);
+      if(Math.hypot(dx,dy)<9 && food.includes(target)){target.life=0;f.hunger=2;}
+    } else {
+      f.x+=f.direction*f.speed*dt;
+      if(f.x<16||f.x>W-16){f.x=clamp(f.x,16,W-16);f.direction*=-1;}
+      f.y=clamp(f.y+(Math.sin(time*.85+f.phase)*9+Math.sin(time*.31+f.phase)*4)*dt,31,143);
+    }
+  }
+  if(fishing?.kind==='waiting' && time>=fishing.until){
+    fishing.kind='bite'; fishing.until=time+3;
+    ripples.push({x:fishing.x,y:24,start:time});
+    get('rod').textContent='立即收线';
+    say('鱼漂沉下去了！现在收线。');
+  } else if(fishing?.kind==='bite' && time>=fishing.until) finishFishing('鱼脱钩了，可以再抛一竿。');
+}
+function render(now) {
+  const dt=lastFrame===undefined?0:Math.min(.05,(now-lastFrame)/1000);
+  lastFrame=now;time+=dt;
+  update(dt);
+  drawScene();
+  fish.forEach(drawFish);
+  for(const crumb of food) if(crumb.life>0) rect(crumb.x,crumb.y,2,2,'#ffcc83');
+  if(fishing){
+    const bob=24+Math.sin(time*(fishing.kind==='bite'?15:4))*2+(fishing.kind==='bite'?5:0);
+    ctx.strokeStyle='#d1f6ddad';ctx.lineWidth=.6;ctx.beginPath();
+    ctx.moveTo(W-11,0);ctx.quadraticCurveTo(fishing.x+12,3,fishing.x,bob);ctx.stroke();
+    rect(fishing.x-1,bob-3,3,4,'#ffb178');rect(fishing.x-1,bob-3,3,2,'#fff0b0');
+  }
+  for(let i=ripples.length-1;i>=0;i--){
+    const ripple=ripples[i], age=time-ripple.start;
+    if(age>=.9){ripples.splice(i,1);continue;}
+    ctx.beginPath();ctx.ellipse(ripple.x,ripple.y,1+age*20,1+age*6,0,0,Math.PI*2);
+    ctx.strokeStyle='rgba(160,250,234,'+(.7*(1-age/.9))+')';ctx.lineWidth=.7;ctx.stroke();
+  }
+  requestAnimationFrame(render);
+}
+function say(text){get('message').textContent=text;}
+function refreshCounts(){
+  get('fish-count').textContent='缸中 '+fish.length+' 条';
+  get('catch-count').textContent='累计钓获 '+totalCaught+' 条';
+  get('release').hidden=!held.length;
+  get('release').textContent='放回鱼缸'+(held.length>1?'（'+held.length+'）':'');
+  get('rod').disabled=!fish.length;
+}
+function feed(x,y){
+  if(fish.length===0){say('鱼缸空了，先放回一条鱼。');return;}
+  if(fishing){say(fishing.kind==='bite'?'鱼漂沉下去了！现在收线。':'正在等鱼咬钩，可收线后再投喂。');return;}
+  ripples.push({x,y,start:time});
+  for(let i=0;i<9;i++) food.push({x:clamp(x+random(-13,13),2,W-2),y:clamp(y+random(-5,5),26,153),life:random(6,10)});
+  if(food.length>63)food.splice(0,food.length-63);
+  say('鱼食已投下，等鱼儿游过来。');
+}
+function finishFishing(message){
+  fishing=null;
+  get('rod').textContent='抛竿';
+  say(message);
+  refreshCounts();
+}
+canvas.addEventListener('click',event=>{
+  const bounds=canvas.getBoundingClientRect();
+  feed((event.clientX-bounds.x)/bounds.width*W,(event.clientY-bounds.y)/bounds.height*H);
+});
+get('feed').onclick=()=>feed(W*.5,55);
+get('rod').onclick=()=>{
+  if(!fishing){
+    if(!fish.length)return;
+    const x=random(103,220);
+    const target=fish.reduce((best,f)=>Math.hypot(f.x-x,f.y-34)<Math.hypot(best.x-x,best.y-34)?f:best);
+    food.length=0;
+    fishing={kind:'waiting',x,fish:target,until:time+random(3.2,5.5)};
+    ripples.push({x,y:24,start:time});
+    get('rod').textContent='收线';
+    say('已抛竿，等鱼漂下沉再收线。');
+  }else if(fishing.kind==='bite'){
+    const caught=fishing.fish;
+    fish.splice(fish.indexOf(caught),1);
+    held.push(caught);totalCaught++;
+    finishFishing('钓到了一条'+caught.species.name+'！可以把它放回鱼缸。');
+  }else finishFishing('收线了，鱼还没咬钩。');
+};
+get('release').onclick=()=>{
+  const released=held.pop();
+  if(!released)return;
+  released.x=W*.5;released.y=44;
+  fish.push(released);
+  ripples.push({x:released.x,y:released.y,start:time});
+  say(released.species.name+'回到鱼缸了。');
+  refreshCounts();
+};
+function setNight(value){
+  night=value;
+  get('day').setAttribute('aria-pressed',!night);
+  get('night').setAttribute('aria-pressed',night);
+}
+get('day').onclick=()=>setNight(false);
+get('night').onclick=()=>setNight(true);
+get('full').onclick=async()=>{
+  try{await get('tank').requestFullscreen();}
+  catch{say('当前浏览器无法开启全屏。');}
+};
+get('exit').onclick=()=>document.exitFullscreen();
+refreshCounts();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
